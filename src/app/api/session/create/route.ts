@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSession, getSessionCookieOptions } from "@/lib/session";
 import { GuildIdSchema, sanitizeString } from "@/lib/security/sanitize";
 import { checkRateLimit, getRateLimitHeaders } from "@/lib/security/rateLimit";
-import { isCaptchaEnabled, verifyGeetest } from "@/lib/security/geetest";
 
 const DISCORD_API = "https://discord.com/api/v10";
 
@@ -17,7 +16,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let body: { guildId?: string; captcha?: unknown };
+  let body: { guildId?: string };
   try {
     body = await req.json();
   } catch {
@@ -35,16 +34,6 @@ export async function POST(req: NextRequest) {
   }
 
   const guildId = parseResult.data;
-
-  if (isCaptchaEnabled()) {
-    const captchaValid = await verifyGeetest(body.captcha);
-    if (!captchaValid) {
-      return NextResponse.json(
-        { error: "CAPTCHA verification failed. Please try again." },
-        { status: 400, headers: { "Cache-Control": "no-store" } }
-      );
-    }
-  }
 
   const botToken = process.env.BOT_TOKEN;
   if (!botToken) {

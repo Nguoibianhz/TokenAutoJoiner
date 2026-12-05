@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useEffect } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Stepper } from "@/components/Stepper";
 import { Logo } from "@/components/Logo";
@@ -13,218 +13,36 @@ interface GuildInfo {
   verified?: boolean;
 }
 
-interface GeetestValidateResult {
-  lot_number?: string;
-  captcha_output?: string;
-  pass_token?: string;
-  gen_time?: string;
-}
-
-interface GeetestInstance {
-  onReady(callback: () => void): GeetestInstance;
-  onSuccess(callback: () => void): GeetestInstance;
-  onError(callback: () => void): GeetestInstance;
-  onClose(callback: () => void): GeetestInstance;
-  getValidate(): GeetestValidateResult | false;
-  reset(): void;
-  destroy(): void;
-  appendTo(selector: string): void;
-}
-
-declare global {
-  interface Window {
-    initGeetest4?: (
-      config: { captchaId: string; product: string; language: string; riskType?: string },
-      callback: (captcha: GeetestInstance) => void
-    ) => void;
-  }
-}
-
-let geetestScriptPromise: Promise<void> | null = null;
-
-function loadGeetestScript(): Promise<void> {
-  if (window.initGeetest4) {
-    console.log("[GeeTest] Script already available");
-    return Promise.resolve();
-  }
-  if (geetestScriptPromise) {
-    console.log("[GeeTest] Script load in progress");
-    return geetestScriptPromise;
-  }
-
-  geetestScriptPromise = new Promise((resolve, reject) => {
-    console.log("[GeeTest] Starting script load from CDN");
-    const script = document.createElement("script");
-    script.src = "https://static.geetest.com/v4/gt4.js";
-    script.async = true;
-    script.charset = "utf-8";
-
-    const timeout = setTimeout(() => {
-      console.error("[GeeTest] Script load timeout (10s)");
-      geetestScriptPromise = null;
-      reject(new Error("GeeTest script load timeout"));
-    }, 10_000);
-
-    script.onload = () => {
-      clearTimeout(timeout);
-      console.log("[GeeTest] Script loaded, initGeetest4 available:", typeof window.initGeetest4);
-      if (window.initGeetest4) resolve();
-      else {
-        geetestScriptPromise = null;
-        reject(new Error("initGeetest4 not found after script load"));
-      }
-    };
-
-    script.onerror = (e) => {
-      clearTimeout(timeout);
-      geetestScriptPromise = null;
-      console.error("[GeeTest] Script load error:", e);
-      reject(new Error("Failed to load GeeTest script (404, CORS, or network error)"));
-    };
-
-    document.head.appendChild(script);
-  });
-
-  return geetestScriptPromise;
-}
-
 export default function HomePage() {
   const router = useRouter();
-  const captchaRef = useRef<GeetestInstance | null>(null);
   const [guildId, setGuildId] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [guildInfo, setGuildInfo] = useState<GuildInfo | null>(null);
-  const [scriptReady, setScriptReady] = useState(false);
 
-  // Preload GeeTest script on mount
-  useEffect(() => {
-    console.log("[Init] Preloading GeeTest script on mount");
-    loadGeetestScript()
-      .then(() => {
-        console.log("[Init] GeeTest script ready");
-        setScriptReady(true);
-      })
-      .catch((err) => {
-        console.error("[Init] Failed to preload script:", err);
-      });
-  }, []);
-
-  const createSession = async (captcha?: GeetestValidateResult) => {
+  const createSession = async () => {
     try {
-      console.log("[Session] Creating with captcha proof:", !!captcha);
       const res = await fetch("/api/session/create", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         cache: "no-store",
-        body: JSON.stringify({ guildId: guildId.trim(), captcha }),
+        body: JSON.stringify({ guildId: guildId.trim() }),
       });
       const data = await res.json();
 
       if (!res.ok) {
         console.error("[Session] Error:", data.error);
         setError(data.error ?? "Failed to verify server");
-        captchaRef.current?.reset();
         setLoading(false);
         return;
       }
 
       console.log("[Session] Created successfully");
-      captchaRef.current?.destroy();
-      captchaRef.current = null;
       setGuildInfo(data.guild);
       setTimeout(() => router.push("/setup"), 1400);
     } catch (err) {
       console.error("[Session] Fetch error:", err);
       setError("Network error. Please try again.");
-      captchaRef.current?.reset();
-      setLoading(false);
-    }
-  };
-
-  const openCaptcha = async () => {
-    try {
-      console.log("[CAPTCHA] Fetching config...");
-      const configRes = await fetch("/api/captcha/config", { cache: "no-store" });
-      const config = (await configRes.json()) as { enabled?: boolean; captchaId?: string; error?: string };
-
-      console.log("[CAPTCHA] Config response:", config);
-
-      if (!configRes.ok || config.error) {
-        throw new Error(config.error ?? "CAPTCHA config unavailable");
-      }
-
-      if (!config.enabled) {
-        console.log("[CAPTCHA] CAPTCHA disabled, proceeding without verification");
-        await createSession();
-        return;
-      }
-
-      if (!config.captchaId) {
-        throw new Error("CAPTCHA ID not configured on server (GEETEST_ID env var missing)");
-      }
-
-      console.log("[CAPTCHA] Ensuring script loaded...");
-      await loadGeetestScript();
-
-      if (!window.initGeetest4) {
-        throw new Error("GeeTest script loaded but initGeetest4 function missing");
-      }
-
-      console.log("[CAPTCHA] Initializing with captchaId:", config.captchaId);
-
-      window.initGeetest4(
-        {
-          captchaId: config.captchaId,
-          product: "bind",
-          language: "eng",
-          riskType: "slide",
-        },
-        (captcha) => {
-          console.log("[CAPTCHA] Callback invoked, captcha object received");
-          captchaRef.current?.destroy();
-          captchaRef.current = captcha;
-
-          const container = document.getElementById("geetest-container");
-          if (container) {
-            console.log("[CAPTCHA] Rendering to container");
-            captcha.appendTo("#geetest-container");
-          }
-
-          captcha
-            .onReady(() => {
-              console.log("[CAPTCHA] onReady fired");
-            })
-            .onSuccess(() => {
-              console.log("[CAPTCHA] onSuccess fired");
-              const proof = captcha.getValidate();
-              console.log("[CAPTCHA] getValidate() returned:", proof);
-
-              if (!proof || !proof.lot_number) {
-                setError("CAPTCHA validation incomplete. Please try again.");
-                captcha.reset();
-                setLoading(false);
-                return;
-              }
-              console.log("[CAPTCHA] Proof valid, creating session");
-              void createSession(proof);
-            })
-            .onError(() => {
-              console.log("[CAPTCHA] onError fired");
-              setError("CAPTCHA error. Please check network and try again.");
-              captcha.reset();
-              setLoading(false);
-            })
-            .onClose(() => {
-              console.log("[CAPTCHA] onClose fired");
-              if (loading && !captchaRef.current) setLoading(false);
-            });
-        }
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "CAPTCHA is temporarily unavailable";
-      console.error("[CAPTCHA] Error:", msg);
-      setError(msg);
       setLoading(false);
     }
   };
@@ -240,9 +58,8 @@ export default function HomePage() {
       return;
     }
 
-    console.log("[Guild Setup] Guild ID valid, opening CAPTCHA...");
     setLoading(true);
-    await openCaptcha();
+    await createSession();
   };
 
   return (
@@ -327,8 +144,6 @@ export default function HomePage() {
               </div>
             )}
 
-            <div id="geetest-container" className="min-h-[50px]" />
-
             <button
               type="submit"
               disabled={loading || !!guildInfo || guildId.length < 17}
@@ -345,10 +160,6 @@ export default function HomePage() {
               )}
             </button>
           </form>
-
-          {scriptReady && (
-            <p className="text-center text-[10px] text-ink-dim/50 mt-3">GeeTest ready</p>
-          )}
         </div>
 
         <p className="text-center text-[10px] tracking-widest text-ink-dim/60 mt-6 uppercase">

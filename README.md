@@ -10,9 +10,7 @@
 
 - **Framework**: Next.js 16 (App Router)
 - **Authentication**: OAuth2 + JWT
-- **Database**: Vercel KV (Redis)
-- **Rate Limiting**: Vercel KV + In-memory fallback
-- **CAPTCHA**: GeeTest v4
+- **Rate Limiting**: In-memory, riêng từng serverless instance
 - **UI**: React 19 + Tailwind CSS + Framer Motion
 - **Deployment**: Vercel
 
@@ -27,16 +25,16 @@
    - Lấy `Client ID` và `Client Secret`
    - Thêm Redirect URI: `https://your-domain.com/api/auth/callback`
    - Tạo Bot → Lấy Bot Token
-   - Gán quyền: `MANAGE_GUILD_EXPRESSIONS`, `CREATE_INSTANT_INVITE`
+   - Bot cần quyền `CREATE_INSTANT_INVITE` để thêm thành viên qua OAuth2
 
-2. **GeeTest CAPTCHA** ([geetest.com](https://www.geetest.com))
-   - Đăng ký tài khoản
-   - Lấy `Captcha ID` và `Captcha Key`
+2. **Vercel Account** ([vercel.com](https://vercel.com))
+   - Import repository, chọn framework Next.js và root directory `./`
+   - Build command: `npm run build`; output directory: mặc định của Next.js
+   - Thêm 6 biến trong `.env.example` vào Settings → Environment Variables
+   - Chọn Production; nếu dùng Preview, cấu hình riêng redirect URI khớp domain Preview
+   - Redeploy sau khi thêm hoặc sửa biến môi trường
 
-3. **Vercel Account** ([vercel.com](https://vercel.com))
-   - Deploy project
-   - Tạo Vercel KV database
-   - Lấy `KV_REST_API_URL` và `KV_REST_API_TOKEN`
+Không cần database/KV cho phiên bản hiện tại. Rate limit lưu trong RAM, có thể reset khi cold start và không chia sẻ giữa các instance.
 
 ---
 
@@ -58,35 +56,31 @@ Copy `.env.example` → `.env.local`:
 cp .env.example .env.local
 ```
 
-Điền các biến:
+Điền 6 biến sau; `.env.local` đã được Git bỏ qua:
 
 ```env
-# Discord
-BOT_TOKEN=your_bot_token_here
-OAUTH2_CLIENT_ID=your_client_id
-OAUTH2_CLIENT_SECRET=your_client_secret
-OAUTH2_REDIRECT_URI=https://your-domain.com/api/auth/callback
-
-# Security
-JWT_SECRET=generate_32_char_random_secret_here
-CSRF_SECRET=another_32_char_random_secret
-
-# GeeTest CAPTCHA
-CAPTCHA=true
-GEETEST_ID=your_geetest_id
-GEETEST_KEY=your_geetest_key
-
-# Vercel KV (Redis)
-KV_REST_API_URL=https://your-kv.kv.vercel-storage.com
-KV_REST_API_TOKEN=your_kv_token
-
-# Cron jobs
-CRON_SECRET=32_char_random_secret
-
-# App
-NEXT_PUBLIC_APP_URL=https://your-domain.com
-NODE_ENV=production
+BOT_TOKEN=your_discord_bot_token
+OAUTH2_CLIENT_ID=your_discord_application_id
+OAUTH2_CLIENT_SECRET=your_discord_oauth2_client_secret
+OAUTH2_REDIRECT_URI=https://your-domain.vercel.app/api/auth/callback
+JWT_SECRET=replace_with_a_random_secret_at_least_32_characters
+CRON_SECRET=replace_with_a_different_random_secret
 ```
+
+- `BOT_TOKEN`, `OAUTH2_CLIENT_ID`, `OAUTH2_CLIENT_SECRET`: lấy từ cùng một application trong Discord Developer Portal.
+- `OAUTH2_REDIRECT_URI`: đăng ký đúng chuỗi này ở OAuth2 → Redirects trong Discord. Khi chạy local dùng `http://localhost:3000/api/auth/callback`. Luồng hiện tại lấy code từ URL redirect ở phía server rồi đổi code lấy access token; repo chưa có route callback để mở trực tiếp trên trình duyệt.
+- `JWT_SECRET`: tối thiểu 32 ký tự, dùng để ký session; thiếu hoặc quá ngắn sẽ không tạo được session trên production.
+- `CRON_SECRET`: secret riêng cho endpoint cleanup, Vercel gửi qua header Authorization.
+
+Tạo từng secret bằng lệnh dưới đây, chạy hai lần để lấy hai giá trị khác nhau:
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+```
+
+Không đưa secret thật vào `.env.example` hoặc commit lên GitHub. Next.js tự đặt `NODE_ENV`; code hiện tại không cần `NEXT_PUBLIC_APP_URL`, `CSRF_SECRET` hay biến KV.
+
+Tài liệu Vercel: [Environment Variables](https://vercel.com/docs/environment-variables/managing-environment-variables), [Cron Authentication](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs#securing-cron-jobs).
 
 ### 3. Deploy to Vercel
 
@@ -106,11 +100,10 @@ Hoặc push lên GitHub → Vercel tự động deploy
 ```
 1. Vào https://your-domain.com
 2. Chọn server Discord
-3. Hoàn thành CAPTCHA
-4. Paste Discord tokens (mỗi dòng một token)
-5. Xác nhận tokens
-6. Tự động boost server
-7. Xem kết quả
+3. Paste Discord tokens (mỗi dòng một token)
+4. Xác nhận tokens
+5. Tự động boost server
+6. Xem kết quả
 ```
 
 ### API Endpoints
@@ -120,8 +113,7 @@ Hoặc push lên GitHub → Vercel tự động deploy
 | `/api/session/create` | POST | Tạo session mới |
 | `/api/tokens/validate` | POST | Xác minh tokens |
 | `/api/tokens/boost-one` | POST | Boost một token |
-| `/api/auth/callback` | GET | OAuth2 callback |
-| `/api/cron/cleanup` | POST | Cron cleanup job |
+| `/api/cron/cleanup` | GET | Cron cleanup job |
 
 ---
 
@@ -135,15 +127,10 @@ Hoặc push lên GitHub → Vercel tự động deploy
 
 ### Rate Limiting
 
-- **8 tokens/hour** - Per session
-- **32 tokens/day** - Per IP address
-- **Vercel KV enforcement** - Chống bypass VPN/proxy
-
-### CAPTCHA
-
-- **GeeTest v4** - Anti-bot protection
-- **Server-side validation** - Xác nhận trên server
-- **Chống reuse** - Mỗi CAPTCHA chỉ dùng 1 lần
+- Tạo session: 15 request / 15 phút / IP.
+- Validate: 20 request / giờ / server + IP; tối đa 8 token / batch.
+- Boost: 24 request / giờ / session và 100 request / ngày / IP.
+- Các bộ đếm chỉ tồn tại trong RAM của từng instance Vercel; đây không phải giới hạn toàn hệ thống.
 
 ---
 
@@ -184,21 +171,6 @@ npm run dev
 - ✓ Chờ 24 giờ (IP limit reset)
 - ✓ Hoặc dùng IP khác
 
-### "CAPTCHA failed"
-- ✓ Kiểm tra `GEETEST_ID` và `GEETEST_KEY` đúng
-- ✓ Kiểm tra server time đúng (phải UTC)
-
-### "KV unavailable"
-- ✓ Kiểm tra `KV_REST_API_URL` và token đúng
-- ✓ Vẫn hoạt động bình thường (fallback to in-memory)
-
----
-
-## 📚 Documentation
-
-- [Security Fixes](./SECURITY_FIXES.md) - Bảo mật chi tiết
-- [API Reference](./docs/API.md) - API documentation
-- [Deployment Guide](./docs/DEPLOYMENT.md) - Deploy hướng dẫn
 
 ---
 
@@ -217,9 +189,8 @@ npm run dev
 Gặp vấn đề? 
 
 1. Kiểm tra [Troubleshooting](#-troubleshooting)
-2. Đọc [Security Fixes](./SECURITY_FIXES.md)
-3. Kiểm tra Vercel logs
-4. Mở GitHub issue
+2. Kiểm tra Vercel logs
+3. Mở GitHub issue
 
 ---
 
@@ -237,5 +208,5 @@ Built with ❤️ for the Discord community.
 
 ---
 
-**Last Updated**: 2026-08-05  
+**Last Updated**: 2026-12-05
 **Version**: 2.1.0 (Security Hardened)
